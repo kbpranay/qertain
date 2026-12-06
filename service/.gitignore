@@ -1,2 +1,15 @@
 .venv
 __pycache__
+
+# Scan inputs and outputs
+hosts.csv
+*.csv
+results/
+*.sarif
+scan.log
+*evidence*.json
+
+# Local secrets and Airtable config
+.env*
+airtable*.json
+*.airtable

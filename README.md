@@ -37,11 +37,13 @@ Qertain does not score an endpoint out of 100. A score implies a certification t
 Python 3.10 or newer, and OpenSSL 3.5 or newer. OpenSSL 3.0 cannot offer `X25519MLKEM768`, and using it would report post-quantum servers as classical-only. The tool refuses to scan in that case.
 
 ```bash
-pip install .
+pip install "git+https://github.com/kbpranay/qertain.git"
 script/ensure_openssl.sh          # builds the pinned OpenSSL 3.5.9 if you need it
 export QERTAIN_OPENSSL="$HOME/.local/qertain/openssl-3.5.9/bin/openssl"
 qertain scan example.com
 ```
+
+From a checkout of this repository, `pip install .` installs the same package.
 
 `script/ensure_openssl.sh` downloads the OpenSSL 3.5.9 tarball, checks SHA-256 `603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a`, and builds it. The GitHub Action runs the same script.
 
@@ -184,6 +186,10 @@ pytest
 ```
 
 Tests mock DNS, certificate transparency, and the TLS probe. CI runs them on Python 3.10 and 3.12.
+
+## Security
+
+Report a vulnerability privately through GitHub security advisories. See [SECURITY.md](SECURITY.md).
 
 ## License
 
