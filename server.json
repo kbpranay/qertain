@@ -1,0 +1,25 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.qertain/qertain",
+  "title": "Qertain",
+  "description": "Passive public TLS scan for hybrid post-quantum key exchange.",
+  "version": "0.2.0",
+  "websiteUrl": "https://qertain.com",
+  "repository": {
+    "url": "https://github.com/kbpranay/qertain",
+    "source": "github",
+    "id": "1488674371"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "registryBaseUrl": "https://github.com",
+      "identifier": "https://github.com/kbpranay/qertain/releases/download/v0.2.0/qertain-0.2.0.mcpb",
+      "version": "0.2.0",
+      "fileSha256": "82a6572d141fb5e5d4d76f4d29dd580174ded404d42ce2890af79c60590f9916",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

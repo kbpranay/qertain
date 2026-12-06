@@ -111,7 +111,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: kbpranay/qertain@v0.1.0
+      - uses: kbpranay/qertain@v0.2.0
         with:
           domains: example.com
           fail-on: warn
@@ -138,8 +138,12 @@ The badge JSON is a [shields.io endpoint](https://shields.io/endpoint) document.
 `qertain-mcp` is a stdio MCP server. It runs the scan on the agent's machine. It does not call the hosted scanner, and it does not send telemetry. The only network is the TLS handshakes and the public crt.sh certificate log. Each result includes a Passport link and the note that this is readiness evidence, not certification.
 
 ```bash
-pip install "qertain[mcp] @ git+https://github.com/kbpranay/qertain.git"
+pip install "qertain[mcp] @ git+https://github.com/kbpranay/qertain.git@v0.2.0"
 ```
+
+<!-- mcp-name: com.qertain/qertain -->
+
+The same server is packaged for the MCP Registry as `com.qertain/qertain`. The registry entry points at a public GitHub release asset, `qertain-0.2.0.mcpb` (an MCP bundle). Clients that install from the registry download that file and check its SHA-256. The bundle runs the server with uv over stdio. It is not a hosted remote, and it is not on PyPI.
 
 Two tools: `scan_domain` (the passive product-surface scan) and `discover_hosts` (crt.sh plus `www`, `app`, `api`, `login`, `auth`, and `sso`, at most 25 names, never `admin`). `qertain mcp` starts the same server.
 

@@ -12,7 +12,7 @@ Please do not file a vulnerability in a public issue.
 
 ## Supported versions
 
-Security fixes land on the latest `main`. The current release line is 0.1.x (package version 0.1.0). Older snapshots are not maintained as separate branches.
+Security fixes land on the latest `main`. The current release line is 0.2.x (package version 0.2.0). Older snapshots are not maintained as separate branches.
 
 ## Scope
 
