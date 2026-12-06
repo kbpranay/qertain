@@ -2,7 +2,7 @@
 
 Qertain scans the public TLS names a customer actually uses and writes evidence you can attach to a security questionnaire. It checks whether those servers negotiate a hybrid post-quantum key exchange. It does not certify anything, and it does not need an account.
 
-[Get your Qertain PQC Passport](https://qertain.com)
+Want a shareable PQC Passport for your customers? [Get your Qertain Passport](https://qertain.com/?utm_source=github&utm_medium=readme&utm_campaign=exp006)
 
 ## Hosted scanner
 
@@ -111,7 +111,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ./
+      - uses: kbpranay/qertain@v0.1.0
         with:
           domains: example.com
           fail-on: warn
@@ -195,4 +195,4 @@ Report a vulnerability privately through GitHub security advisories. See [SECURI
 
 Apache License 2.0. See [LICENSE](LICENSE).
 
-[Get your Qertain PQC Passport](https://qertain.com)
+Want a shareable PQC Passport for your customers? [Get your Qertain Passport](https://qertain.com/?utm_source=github&utm_medium=readme&utm_campaign=exp006)
