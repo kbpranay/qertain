@@ -1,4 +1,4 @@
-import asyncio, os, time
+import asyncio, hmac, ipaddress, os, time
 from collections import deque
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -42,6 +42,45 @@ def client_ip(req: Request) -> str:
     return ip or (req.client.host if req.client else "unknown")
 
 
+def _direct_caller(req: Request) -> str:
+    return req.client.host if req.client and req.client.host else "unknown"
+
+
+def _trusted_client_key(raw: str | None) -> str | None:
+    """Validated visitor address for per-IP limits. IPv6 is keyed on the /64. None if missing or invalid."""
+    if not raw or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.startswith("[") and "]" in text:
+        text = text[1:text.index("]")]
+    try:
+        parsed = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if isinstance(parsed, ipaddress.IPv6Address):
+        network = ipaddress.ip_network(f"{parsed}/64", strict=False)
+        return f"{network.network_address}/64"
+    return str(parsed)
+
+
+def limit_ip(req: Request) -> str:
+    """Per-IP limit key.
+
+    SCANNER_PROXY_SECRET unset: same as client_ip (the X-Qertain headers are ignored).
+    Secret set and X-Qertain-Proxy-Secret matches: X-Qertain-Client-IP, or the direct caller if that address is missing or invalid.
+    Secret set but the header is wrong or missing: direct caller. X-Forwarded-For and both X-Qertain headers are ignored.
+    """
+    secret = os.environ.get("SCANNER_PROXY_SECRET") or ""
+    if not secret:
+        return client_ip(req)
+    presented = req.headers.get("x-qertain-proxy-secret") or ""
+    if presented and hmac.compare_digest(presented, secret):
+        key = _trusted_client_key(req.headers.get("x-qertain-client-ip"))
+        if key is not None:
+            return key
+    return _direct_caller(req)
+
+
 def _window(d, key, window, now):
     q = d.setdefault(key, deque())
     while q and now - q[0] > window:
@@ -83,7 +122,7 @@ async def health():
 @app.post("/scan")
 async def scan(body: ScanRequest, request: Request):
     global _active, _d_active
-    now, ip = time.monotonic(), client_ip(request)
+    now, ip = time.monotonic(), limit_ip(request)
     discover = body.discover or request.query_params.get("discover", "").lower() in TRUTHY
     q = _window(_ip_reqs, ip, IP_WINDOW, now)
     if len(q) >= IP_REQS:

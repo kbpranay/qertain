@@ -61,6 +61,7 @@ def stubbed(monkeypatch):
     monkeypatch.setattr(scanner, "scan_host", fake_scan_host)
     monkeypatch.setattr(scanner, "ct_lookup", fake_ct)
     monkeypatch.setattr(scanner, "DISCOVER_GAP", 0)
+    monkeypatch.delenv("SCANNER_PROXY_SECRET", raising=False)
     for d in (main._cache, main._inflight, main._ip_scans, main._ip_dscans, main._ip_reqs):
         d.clear()
     main._global.clear(); main._d_global.clear()
@@ -118,3 +119,69 @@ def test_ct_timeout_degrades(monkeypatch):
         await asyncio.sleep(0.8)                        # background fetch finishes and fills the cache for the retry
         return await scanner.ct_lookup(D)
     assert asyncio.run(go()) == (["app." + D], "cached")
+
+
+SECRET = "test-secret"
+
+
+def _discover(client, domain, headers=None):
+    return client.post("/scan", json={"domain": domain, "discover": True}, headers=headers or {})
+
+
+def test_trusted_proxy_splits_visitor_buckets(stubbed, monkeypatch):
+    monkeypatch.setenv("SCANNER_PROXY_SECRET", SECRET)
+    c = TestClient(main.app)
+    for i, ip in enumerate(("203.0.113.10", "203.0.113.20")):
+        headers = {"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": ip}
+        for n in range(3):
+            assert _discover(c, f"a{i}-{n}.com", headers).status_code == 200
+        blocked = _discover(c, f"a{i}-over.com", headers)
+        assert blocked.status_code == 429 and blocked.json()["error"] == "rate_limited"
+    # Same /64 shares one bucket; a different /64 does not.
+    v6 = {"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": "2001:db8:1:2::1"}
+    for n in range(3):
+        assert _discover(c, f"v6-{n}.com", v6).status_code == 200
+    other = {"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": "2001:db8:1:2::abcd"}
+    assert _discover(c, "v6-over.com", other).status_code == 429
+    nxt = {"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": "2001:db8:1:3::1"}
+    assert _discover(c, "v6-next.com", nxt).status_code == 200
+
+
+def test_wrong_or_missing_secret_uses_caller_ip(stubbed, monkeypatch):
+    monkeypatch.setenv("SCANNER_PROXY_SECRET", SECRET)
+    c = TestClient(main.app)
+    cases = [
+        {"X-Qertain-Proxy-Secret": "nope", "X-Qertain-Client-IP": "203.0.113.10", "X-Forwarded-For": "198.51.100.1"},
+        {"X-Qertain-Client-IP": "203.0.113.20", "X-Forwarded-For": "198.51.100.2"},
+        {"X-Qertain-Proxy-Secret": "nope", "X-Qertain-Client-IP": "203.0.113.30", "X-Real-IP": "198.51.100.3"},
+    ]
+    for i, headers in enumerate(cases):
+        assert _discover(c, f"bad-{i}.com", headers).status_code == 200
+    blocked = _discover(c, "bad-over.com", {"X-Qertain-Proxy-Secret": "nope", "X-Qertain-Client-IP": "203.0.113.40"})
+    assert blocked.status_code == 429 and blocked.json()["error"] == "rate_limited"
+
+
+def test_invalid_client_ip_falls_back_to_caller(stubbed, monkeypatch):
+    monkeypatch.setenv("SCANNER_PROXY_SECRET", SECRET)
+    c = TestClient(main.app)
+    for n, raw in enumerate(("not-an-ip", "999.1.1.1", "")):
+        headers = {"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": raw, "X-Forwarded-For": f"203.0.113.{n + 1}"}
+        assert _discover(c, f"badip-{n}.com", headers).status_code == 200
+    blocked = _discover(c, "badip-over.com", {"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": "nope"})
+    assert blocked.status_code == 429
+    # A valid visitor address is its own bucket, not the caller fallback.
+    ok = _discover(c, "visitor.com", {"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": "203.0.113.50"})
+    assert ok.status_code == 200
+
+
+def test_unset_secret_ignores_proxy_headers(stubbed, monkeypatch):
+    monkeypatch.delenv("SCANNER_PROXY_SECRET", raising=False)
+    c = TestClient(main.app)
+    for n, ip in enumerate(("203.0.113.10", "203.0.113.20", "2001:db8::1")):
+        headers = {"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": ip}
+        assert _discover(c, f"unset-{n}.com", headers).status_code == 200
+    blocked = _discover(c, "unset-over.com", {"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": "203.0.113.99"})
+    assert blocked.status_code == 429 and blocked.json()["error"] == "rate_limited"
+    # Unset env still keys on X-Forwarded-For, as before.
+    for n in range(3):
+        assert _discover(c, f"xff-{n}.com", {"X-Forwarded-For": "198.51.100.8"}).status_code == 200
