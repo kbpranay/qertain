@@ -130,6 +130,8 @@ def _build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--openssl", help="OpenSSL 3.5+ binary")
     scan.add_argument("--color", choices=("auto", "always", "never"), default="auto")
 
+    sub.add_parser("mcp", help="stdio MCP server for coding agents (requires the mcp extra)")
+
     evidence = sub.add_parser("evidence", help="check an evidence file")
     evidence_sub = evidence.add_subparsers(dest="evidence_command", required=True)
     verify = evidence_sub.add_parser("verify", help="recompute content_sha256")
@@ -316,6 +318,11 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(raw)
         if args.command == "evidence":
             return verify_evidence(args.path)
+        if args.command == "mcp":
+            from qertain.mcp_server import main as mcp_main
+
+            mcp_main()
+            return 0
         return run_scan(args, raw)
     except ToolError as exc:
         print(f"qertain: {exc}", file=sys.stderr)

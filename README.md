@@ -133,6 +133,51 @@ Set `sarif-upload: "true"` and add `security-events: write` when you want GitHub
 
 The badge JSON is a [shields.io endpoint](https://shields.io/endpoint) document. This repository does not host the badge for you.
 
+## Use with coding agents (MCP)
+
+`qertain-mcp` is a stdio MCP server. It runs the scan on the agent's machine. It does not call the hosted scanner, and it does not send telemetry. The only network is the TLS handshakes and the public crt.sh certificate log. Each result includes a Passport link and the note that this is readiness evidence, not certification.
+
+```bash
+pip install "qertain[mcp] @ git+https://github.com/kbpranay/qertain.git"
+```
+
+Two tools: `scan_domain` (the passive product-surface scan) and `discover_hosts` (crt.sh plus `www`, `app`, `api`, `login`, `auth`, and `sso`, at most 25 names, never `admin`). `qertain mcp` starts the same server.
+
+Claude Code:
+
+```bash
+claude mcp add qertain -- qertain-mcp
+```
+
+Cursor, in `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "qertain": {
+      "command": "qertain-mcp"
+    }
+  }
+}
+```
+
+Claude Desktop, Windsurf, and other clients use the same shape:
+
+```json
+{
+  "mcpServers": {
+    "qertain": {
+      "command": "qertain-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+Example prompt: "Use qertain to scan example.com and tell me which product hosts are still classical-only. Remind me this is readiness evidence, not certification."
+
+See [skills/qertain/SKILL.md](skills/qertain/SKILL.md) for when to call each tool.
+
 ## Methodology
 
 For each selected host and port (443 unless you change it):
