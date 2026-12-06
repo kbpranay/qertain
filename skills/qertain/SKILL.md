@@ -1,11 +1,11 @@
 ---
 name: qertain
-description: Scan a public domain for hybrid post-quantum TLS readiness with the local qertain MCP tools. Use when the user asks whether a site, product hosts, or a vendor negotiates X25519MLKEM768, or wants passive TLS evidence for a questionnaire.
+description: Scan public TLS for post-quantum (PQC) hybrid ML-KEM readiness with the local qertain MCP tools. Use when the user asks whether a domain's product hosts negotiate X25519MLKEM768, or wants quantum-safe TLS evidence for a questionnaire.
 ---
 
 # Qertain
 
-Qertain runs on this machine. Results are readiness evidence, not certification. Do not call the hosted scanner and do not send results anywhere except back to the user.
+Qertain runs on this machine. It checks public TLS for post-quantum (PQC) hybrid ML-KEM key exchange and quantum-safe readiness. Results are readiness evidence, not certification. Do not call the hosted scanner and do not send results anywhere except back to the user.
 
 ## Tools
 

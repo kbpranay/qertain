@@ -1,8 +1,5 @@
-name: Qertain PQC scan
-description: >-
-  Discover the public product surface and scan it for hybrid post-quantum TLS.
-  Writes evidence, a job summary, a badge, and a pull-request comment.
-  No Qertain account.
+name: Qertain PQC TLS Scan
+description: Passive TLS scan for post-quantum (PQC) readiness, hybrid ML-KEM, certificates, and product hosts.
 branding:
   icon: shield
   color: blue

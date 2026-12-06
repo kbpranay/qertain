@@ -1,5 +1,13 @@
 # Qertain
 
+![Live qertain scan of qertain.com](https://raw.githubusercontent.com/kbpranay/qertain/main/docs/demo.gif)
+
+Check whether your public TLS endpoints use post-quantum (hybrid ML-KEM / X25519MLKEM768) key exchange, and get readiness evidence for security questionnaires: CLI, GitHub Action and MCP server.
+
+```bash
+pip install "git+https://github.com/kbpranay/qertain.git"
+```
+
 Qertain scans the public TLS names a customer actually uses and writes evidence you can attach to a security questionnaire. It checks whether those servers negotiate a hybrid post-quantum key exchange. It does not certify anything, and it does not need an account.
 
 Want a shareable PQC Passport for your customers? [Get your Qertain Passport](https://qertain.com/?utm_source=github&utm_medium=readme&utm_campaign=exp006)
