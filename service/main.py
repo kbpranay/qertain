@@ -20,6 +20,8 @@ D_IP_SCANS = 3                        # fresh discovery scans per IP per 10 min
 D_DOMAIN_TTL = 1800                   # one fresh discovery scan per domain per 30 min; cached result in between
 D_DEGRADED_TTL = 120                  # a degraded (crt.sh slow) result is only cached briefly so a retry can use the CT cache
 D_GLOBAL_PER_HOUR, D_MAX_INFLIGHT = 120, 2
+# Extra ceiling for callers that did not present a valid proxy secret. Trusted requests do not count.
+UNTRUSTED_DISCOVER_PER_HOUR, UNTRUSTED_SCAN_PER_HOUR = 30, 120
 TRUTHY = {"1", "true", "yes", "on"}
 
 app = FastAPI(title="Qertain PQC host scan", docs_url=None, redoc_url=None, openapi_url=None)
@@ -28,57 +30,90 @@ app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", 
 
 _ip_scans, _ip_reqs, _global = {}, {}, deque()
 _ip_dscans, _d_global, _d_active = {}, deque(), 0
+_u_scans, _u_dscans = deque(), deque()   # untrusted fresh scans / discovery scans in the last hour
 _cache = {}            # domain -> (ts, result)
 _inflight = {}         # domain -> Future
 _active = 0
-
-
-def client_ip(req: Request) -> str:
-    """Railway's edge overwrites X-Real-IP and X-Forwarded-For with the real client address (verified: client-sent values are discarded)."""
-    ip = req.headers.get("x-real-ip")
-    if not ip:
-        xff = req.headers.get("x-forwarded-for", "")
-        ip = xff.split(",")[0].strip() if xff else ""
-    return ip or (req.client.host if req.client else "unknown")
 
 
 def _direct_caller(req: Request) -> str:
     return req.client.host if req.client and req.client.host else "unknown"
 
 
-def _trusted_client_key(raw: str | None) -> str | None:
-    """Validated visitor address for per-IP limits. IPv6 is keyed on the /64. None if missing or invalid."""
+def _parse_ip(raw: str | None):
     if not raw or not raw.strip():
         return None
     text = raw.strip()
     if text.startswith("[") and "]" in text:
         text = text[1:text.index("]")]
     try:
-        parsed = ipaddress.ip_address(text)
+        return ipaddress.ip_address(text)
     except ValueError:
         return None
+
+
+def _ip_limit_key(parsed) -> str:
+    """IPv4 as-is. IPv6 keyed on the /64 so one visitor's temporary addresses share a bucket."""
     if isinstance(parsed, ipaddress.IPv6Address):
         network = ipaddress.ip_network(f"{parsed}/64", strict=False)
         return f"{network.network_address}/64"
     return str(parsed)
 
 
-def limit_ip(req: Request) -> str:
-    """Per-IP limit key.
+def _trusted_client_key(raw: str | None) -> str | None:
+    """Validated visitor address for per-IP limits. None if missing or invalid."""
+    parsed = _parse_ip(raw)
+    if parsed is None:
+        return None
+    return _ip_limit_key(parsed)
 
-    SCANNER_PROXY_SECRET unset: same as client_ip (the X-Qertain headers are ignored).
-    Secret set and X-Qertain-Proxy-Secret matches: X-Qertain-Client-IP, or the direct caller if that address is missing or invalid.
-    Secret set but the header is wrong or missing: direct caller. X-Forwarded-For and both X-Qertain headers are ignored.
-    """
+
+def _proxy_trusted(req: Request) -> bool:
     secret = os.environ.get("SCANNER_PROXY_SECRET") or ""
     if not secret:
-        return client_ip(req)
+        return False
     presented = req.headers.get("x-qertain-proxy-secret") or ""
-    if presented and hmac.compare_digest(presented, secret):
+    return bool(presented) and hmac.compare_digest(presented, secret)
+
+
+def _edge_client_key(req: Request) -> str:
+    """Per-IP key for a request that did not present a valid proxy secret.
+
+    Railway's public edge identifies the client's remote IP in X-Real-IP
+    (https://docs.railway.com/networking/public-networking/specs-and-limits,
+    Request Headers). That is the stable visitor address. request.client.host
+    is the edge hop in front of the app and can change on every request
+    (104.28.x.x), so it is only the last resort. The spec does not list
+    X-Forwarded-For as the client-IP header; if X-Real-IP is missing or not a
+    valid address, use the right-most X-Forwarded-For entry that is not a
+    private address.
+    """
+    real = _trusted_client_key(req.headers.get("x-real-ip"))
+    if real is not None:
+        return real
+    for part in reversed([p.strip() for p in (req.headers.get("x-forwarded-for") or "").split(",") if p.strip()]):
+        parsed = _parse_ip(part)
+        if parsed is not None and not parsed.is_private:
+            return _ip_limit_key(parsed)
+    peer = _parse_ip(_direct_caller(req))
+    if peer is not None:
+        return _ip_limit_key(peer)
+    return _direct_caller(req)
+
+
+def limit_ip(req: Request) -> tuple[str, bool]:
+    """Return (per-IP key, trusted).
+
+    A matching X-Qertain-Proxy-Secret uses X-Qertain-Client-IP. A missing or
+    invalid client IP on that trusted request falls back to the socket peer.
+    Every other request is untrusted and uses the Railway edge client IP.
+    """
+    if _proxy_trusted(req):
         key = _trusted_client_key(req.headers.get("x-qertain-client-ip"))
         if key is not None:
-            return key
-    return _direct_caller(req)
+            return key, True
+        return _direct_caller(req), True
+    return _edge_client_key(req), False
 
 
 def _window(d, key, window, now):
@@ -122,7 +157,8 @@ async def health():
 @app.post("/scan")
 async def scan(body: ScanRequest, request: Request):
     global _active, _d_active
-    now, ip = time.monotonic(), limit_ip(request)
+    now = time.monotonic()
+    ip, trusted = limit_ip(request)
     discover = body.discover or request.query_params.get("discover", "").lower() in TRUTHY
     q = _window(_ip_reqs, ip, IP_WINDOW, now)
     if len(q) >= IP_REQS:
@@ -155,11 +191,23 @@ async def scan(body: ScanRequest, request: Request):
         _global.popleft()
     while _d_global and now - _d_global[0] > 3600:
         _d_global.popleft()
-    if len(_global) >= GLOBAL_PER_HOUR or _active >= MAX_INFLIGHT or (discover and (len(_d_global) >= D_GLOBAL_PER_HOUR or _d_active >= D_MAX_INFLIGHT)):
+    while _u_scans and now - _u_scans[0] > 3600:
+        _u_scans.popleft()
+    while _u_dscans and now - _u_dscans[0] > 3600:
+        _u_dscans.popleft()
+    untrusted_capped = (not trusted) and (
+        (discover and len(_u_dscans) >= UNTRUSTED_DISCOVER_PER_HOUR)
+        or (not discover and len(_u_scans) >= UNTRUSTED_SCAN_PER_HOUR)
+    )
+    if untrusted_capped or len(_global) >= GLOBAL_PER_HOUR or _active >= MAX_INFLIGHT or (discover and (len(_d_global) >= D_GLOBAL_PER_HOUR or _d_active >= D_MAX_INFLIGHT)):
         return _err(503, "busy", "The scanner is busy. Try again in a minute.", retry_after=30)
     sq.append(now); _global.append(now)
+    if not trusted and not discover:
+        _u_scans.append(now)
     if discover:
         _d_global.append(now); _d_active += 1
+        if not trusted:
+            _u_dscans.append(now)
 
     fut = asyncio.get_running_loop().create_future()
     _inflight[key] = fut

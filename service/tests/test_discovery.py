@@ -65,6 +65,7 @@ def stubbed(monkeypatch):
     for d in (main._cache, main._inflight, main._ip_scans, main._ip_dscans, main._ip_reqs):
         d.clear()
     main._global.clear(); main._d_global.clear()
+    main._u_scans.clear(); main._u_dscans.clear()
     return calls
 
 
@@ -128,6 +129,18 @@ def _discover(client, domain, headers=None):
     return client.post("/scan", json={"domain": domain, "discover": True}, headers=headers or {})
 
 
+def _peer_client(host):
+    """TestClient with a chosen socket peer. This Starlette build hardcodes client to testclient."""
+    app = main.app
+
+    async def wrapped(scope, receive, send):
+        scope = dict(scope)
+        scope["client"] = (host, 12345)
+        await app(scope, receive, send)
+
+    return TestClient(wrapped)
+
+
 def test_trusted_proxy_splits_visitor_buckets(stubbed, monkeypatch):
     monkeypatch.setenv("SCANNER_PROXY_SECRET", SECRET)
     c = TestClient(main.app)
@@ -147,18 +160,35 @@ def test_trusted_proxy_splits_visitor_buckets(stubbed, monkeypatch):
     assert _discover(c, "v6-next.com", nxt).status_code == 200
 
 
-def test_wrong_or_missing_secret_uses_caller_ip(stubbed, monkeypatch):
+def test_untrusted_same_real_ip_shares_bucket_across_edge_peers(stubbed, monkeypatch):
     monkeypatch.setenv("SCANNER_PROXY_SECRET", SECRET)
-    c = TestClient(main.app)
-    cases = [
-        {"X-Qertain-Proxy-Secret": "nope", "X-Qertain-Client-IP": "203.0.113.10", "X-Forwarded-For": "198.51.100.1"},
-        {"X-Qertain-Client-IP": "203.0.113.20", "X-Forwarded-For": "198.51.100.2"},
-        {"X-Qertain-Proxy-Secret": "nope", "X-Qertain-Client-IP": "203.0.113.30", "X-Real-IP": "198.51.100.3"},
-    ]
-    for i, headers in enumerate(cases):
-        assert _discover(c, f"bad-{i}.com", headers).status_code == 200
-    blocked = _discover(c, "bad-over.com", {"X-Qertain-Proxy-Secret": "nope", "X-Qertain-Client-IP": "203.0.113.40"})
+    headers = {
+        "X-Real-IP": "203.0.113.10",
+        "X-Forwarded-For": "198.51.100.9, 104.28.1.1",
+        "X-Qertain-Proxy-Secret": "nope",
+        "X-Qertain-Client-IP": "198.51.100.50",
+    }
+    for i, peer in enumerate(("104.28.0.1", "104.28.4.8", "104.28.9.9")):
+        assert _discover(_peer_client(peer), f"edge-{i}.com", headers).status_code == 200
+    blocked = _discover(_peer_client("104.28.2.2"), "edge-over.com", headers)
     assert blocked.status_code == 429 and blocked.json()["error"] == "rate_limited"
+    # A different Railway client IP is its own bucket. IPv6 /64 addresses share one.
+    assert _discover(_peer_client("104.28.3.3"), "edge-other.com", {"X-Real-IP": "203.0.113.11"}).status_code == 200
+    for n in range(3):
+        assert _discover(_peer_client(f"104.28.5.{n + 1}"), f"edge-v6-{n}.com", {"X-Real-IP": f"2001:db8:9:9::{n + 1}"}).status_code == 200
+    assert _discover(_peer_client("104.28.5.9"), "edge-v6-over.com", {"X-Real-IP": "2001:db8:9:9::abcd"}).status_code == 429
+    assert _discover(_peer_client("104.28.6.6"), "edge-v6-next.com", {"X-Real-IP": "2001:db8:9:a::1"}).status_code == 200
+
+
+def test_untrusted_xff_uses_rightmost_public_hop(stubbed):
+    shared = {"X-Forwarded-For": "8.8.8.8, 10.0.0.1"}
+    for n in range(3):
+        assert _discover(_peer_client(f"104.28.1.{n + 1}"), f"xff-{n}.com", shared).status_code == 200
+    # The private hop on the right is skipped, so this is the same 8.8.8.8 bucket.
+    same = _discover(_peer_client("104.28.1.9"), "xff-over.com", {"X-Real-IP": "8.8.8.8"})
+    assert same.status_code == 429
+    other = {"X-Forwarded-For": "8.8.8.8, 1.1.1.1"}
+    assert _discover(_peer_client("104.28.9.9"), "xff-other.com", other).status_code == 200
 
 
 def test_invalid_client_ip_falls_back_to_caller(stubbed, monkeypatch):
@@ -182,6 +212,27 @@ def test_unset_secret_ignores_proxy_headers(stubbed, monkeypatch):
         assert _discover(c, f"unset-{n}.com", headers).status_code == 200
     blocked = _discover(c, "unset-over.com", {"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": "203.0.113.99"})
     assert blocked.status_code == 429 and blocked.json()["error"] == "rate_limited"
-    # Unset env still keys on X-Forwarded-For, as before.
-    for n in range(3):
-        assert _discover(c, f"xff-{n}.com", {"X-Forwarded-For": "198.51.100.8"}).status_code == 200
+
+
+def test_untrusted_global_cap_spares_trusted(stubbed, monkeypatch):
+    assert main.UNTRUSTED_DISCOVER_PER_HOUR == 30
+    assert main.UNTRUSTED_SCAN_PER_HOUR == 120
+    monkeypatch.setattr(main, "UNTRUSTED_DISCOVER_PER_HOUR", 2)
+    monkeypatch.setenv("SCANNER_PROXY_SECRET", SECRET)
+    for i in range(2):
+        assert _discover(_peer_client(f"104.28.8.{i + 1}"), f"gcap-{i}.com", {"X-Real-IP": f"9.9.9.{i + 1}"}).status_code == 200
+    blocked = _discover(_peer_client("104.28.8.9"), "gcap-over.com", {"X-Real-IP": "9.9.9.9"})
+    assert blocked.status_code == 503 and blocked.json()["error"] == "busy"
+    trusted = {"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": "203.0.113.80"}
+    assert _discover(_peer_client("104.28.8.9"), "gcap-trusted.com", trusted).status_code == 200
+
+    async def plain(h, res, retry_timeout=False, classical_fallback=True):
+        return host(h)
+    monkeypatch.setattr(scanner, "scan_host", plain)
+    monkeypatch.setattr(main, "UNTRUSTED_SCAN_PER_HOUR", 1)
+    c = TestClient(main.app)
+    assert c.post("/scan", json={"domain": "norm-1.com"}, headers={"X-Real-IP": "9.9.8.1"}).status_code == 200
+    again = c.post("/scan", json={"domain": "norm-2.com"}, headers={"X-Real-IP": "9.9.8.2"})
+    assert again.status_code == 503 and again.json()["error"] == "busy"
+    ok = c.post("/scan", json={"domain": "norm-trusted.com"}, headers={"X-Qertain-Proxy-Secret": SECRET, "X-Qertain-Client-IP": "203.0.113.81"})
+    assert ok.status_code == 200
