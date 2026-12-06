@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+qertain-results.json
+qertain-evidence.json
+qertain.sarif
+qertain-badge.json
+qertain-badge.svg
+qertain-endpoints.txt
+qertain-pr-comment.md
+.openssl-src/

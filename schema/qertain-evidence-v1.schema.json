@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qertain.com/schemas/qertain-evidence-v1.schema.json",
+  "title": "Qertain evidence",
+  "description": "External TLS readiness evidence for a security questionnaire. A future Qertain PQC Passport imports documents with schema qertain.evidence.v1. content_sha256 is the SHA-256 of the canonical JSON of this document with the content_sha256 key removed. Canonical JSON is UTF-8 from json.dumps(indent=2, sort_keys=true, ensure_ascii=false) plus one trailing newline. The vendor questions are not numbered in the source, and guidance entries do not invent numbers.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "schema_version",
+    "content_sha256",
+    "generated_at",
+    "notice",
+    "tool",
+    "openssl",
+    "command",
+    "method",
+    "headline",
+    "counts",
+    "guidance",
+    "hosts",
+    "import"
+  ],
+  "properties": {
+    "schema": { "const": "qertain.evidence.v1" },
+    "schema_version": { "type": "string" },
+    "content_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "generated_at": { "type": "string" },
+    "notice": { "type": "string" },
+    "tool": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "const": "qertain" },
+        "version": { "type": "string" },
+        "information_uri": { "type": "string" }
+      }
+    },
+    "openssl": {
+      "type": "object",
+      "required": ["version_string"],
+      "properties": {
+        "version_string": { "type": "string" },
+        "library": { "type": ["string", "null"] },
+        "path": { "type": ["string", "null"] }
+      }
+    },
+    "command": {
+      "type": "object",
+      "required": ["argv"],
+      "properties": {
+        "argv": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "method": { "type": "object" },
+    "discovery": { "type": "array" },
+    "headline": { "type": "string" },
+    "headlines": { "type": "array", "items": { "type": "string" } },
+    "counts": {
+      "type": "object",
+      "required": ["hybrid", "classical", "unreachable", "total"],
+      "properties": {
+        "hybrid": { "type": "integer" },
+        "classical": { "type": "integer" },
+        "unreachable": { "type": "integer" },
+        "total": { "type": "integer" }
+      }
+    },
+    "regressions": { "type": "array" },
+    "guidance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "document", "version", "url", "section", "statement", "scan_can_show", "scan_cannot_show"],
+        "properties": {
+          "id": { "type": "string" },
+          "document": { "type": "string" },
+          "version": { "type": "string" },
+          "published": { "type": "string" },
+          "url": { "type": "string" },
+          "section": { "type": "string" },
+          "question": { "type": "string" },
+          "statement": { "type": "string" },
+          "scan_can_show": { "type": "string" },
+          "scan_cannot_show": { "type": "string" }
+        }
+      }
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["host", "port", "status", "scanned_at", "handshakes"],
+        "properties": {
+          "host": { "type": "string" },
+          "port": { "type": "integer" },
+          "apex": { "type": "string" },
+          "role": { "enum": ["homepage", "product", "extra"] },
+          "origin": { "enum": ["apex", "prefix", "ct", "extra"] },
+          "status": { "enum": ["hybrid", "classical", "unreachable"] },
+          "reachable": { "type": "boolean" },
+          "tls_version": { "type": "string" },
+          "pq_kex": { "type": "boolean" },
+          "x25519mlkem768": { "type": "boolean" },
+          "pq_hybrid_groups": { "type": "string" },
+          "cert_key_algorithm": { "type": "string" },
+          "cert_key_size": { "type": ["integer", "null"] },
+          "cert_sig_alg": { "type": "string" },
+          "not_after": { "type": "string" },
+          "days_left": { "type": ["integer", "null"] },
+          "scanned_at": { "type": "string" },
+          "guidance_refs": { "type": "array", "items": { "type": "string" } },
+          "handshakes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["probe", "ok"],
+              "properties": {
+                "probe": { "enum": ["default", "hybrid", "classical", "tls13"] },
+                "groups_offered": { "type": ["string", "null"] },
+                "ok": { "type": "boolean" },
+                "protocol": { "type": "string" },
+                "cipher": { "type": "string" },
+                "group": { "type": "string" },
+                "peer_signature": { "type": "string" },
+                "error": { "type": ["string", "null"] },
+                "raw_sha256": { "type": "string" },
+                "raw_truncated": { "type": "boolean" },
+                "raw": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "import": { "type": "object" }
+  }
+}

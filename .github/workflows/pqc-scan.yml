@@ -1,0 +1,34 @@
+name: PQC readiness
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  actions: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          domains: example.com
+          fail-on: warn
+          sarif-upload: "false"
+          pr-comment: "true"
+          baseline: qertain-baseline.json
+          baseline-artifact: qertain-baseline
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qertain-baseline
+          path: |
+            qertain-evidence.json
+            qertain-results.json
+            qertain-badge.json
+            qertain-badge.svg
+            qertain.sarif

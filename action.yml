@@ -1,0 +1,196 @@
+name: Qertain PQC scan
+description: >-
+  Discover the public product surface and scan it for hybrid post-quantum TLS.
+  Writes evidence, a job summary, a badge, and a pull-request comment.
+  No Qertain account.
+branding:
+  icon: shield
+  color: blue
+inputs:
+  domains:
+    description: Apex domains to scan, separated by spaces or commas.
+    required: true
+  hosts:
+    description: Extra hostnames to scan as given, separated by spaces or commas.
+    required: false
+    default: ""
+  prefixes:
+    description: >-
+      Labels to expand under each domain. Leave empty for the default list
+      (www, app, api, login, auth, and the rest of the product prefixes).
+    required: false
+    default: ""
+  no-expand:
+    description: Scan only the given domains and hosts, without prefix names.
+    required: false
+    default: "false"
+  no-ct:
+    description: Do not query certificate transparency.
+    required: false
+    default: "false"
+  max-hosts:
+    description: Cap on discovered hosts per apex. 0 means no cap.
+    required: false
+    default: "25"
+  port:
+    description: TLS port or comma-separated ports.
+    required: false
+    default: "443"
+  fail-on:
+    description: warn (default, do not fail the job), classical, error, regression, or any.
+    required: false
+    default: warn
+  sarif-upload:
+    description: Upload SARIF to GitHub code scanning. Requires security-events write.
+    required: false
+    default: "false"
+  baseline:
+    description: Path to a previous evidence or results file. Used when the file exists.
+    required: false
+    default: qertain-baseline.json
+  baseline-artifact:
+    description: >-
+      Actions artifact name to download when the baseline file is missing.
+      Empty skips the download. The example workflow uploads qertain-baseline.
+    required: false
+    default: qertain-baseline
+  pr-comment:
+    description: Post or update one pull-request comment. Requires pull-requests write.
+    required: false
+    default: "true"
+  timeout:
+    description: Seconds per TLS handshake.
+    required: false
+    default: "12"
+  workers:
+    description: How many hosts to scan at once.
+    required: false
+    default: "8"
+outputs:
+  hybrid:
+    description: Hosts that negotiated a hybrid key exchange.
+    value: ${{ steps.scan.outputs.hybrid }}
+  classical:
+    description: Hosts that answered with classical key exchange only.
+    value: ${{ steps.scan.outputs.classical }}
+  unreachable:
+    description: Hosts that could not be scanned.
+    value: ${{ steps.scan.outputs.unreachable }}
+  regressions:
+    description: Hosts that were PQ-ready and are not anymore.
+    value: ${{ steps.scan.outputs.regressions }}
+  evidence:
+    description: Path to the evidence JSON.
+    value: ${{ steps.scan.outputs.evidence }}
+  results-json:
+    description: Path to the JSON report.
+    value: ${{ steps.scan.outputs.results-json }}
+  sarif:
+    description: Path to the SARIF report.
+    value: ${{ steps.scan.outputs.sarif }}
+  badge-json:
+    description: Path to the shields.io endpoint JSON.
+    value: ${{ steps.scan.outputs.badge-json }}
+  badge-svg:
+    description: Path to the SVG badge.
+    value: ${{ steps.scan.outputs.badge-svg }}
+  exit-code:
+    description: Scan exit code after the summary and evidence files are written.
+    value: ${{ steps.scan.outputs.exit-code }}
+runs:
+  using: composite
+  steps:
+    - name: Install OpenSSL 3.5 if needed
+      shell: bash
+      run: bash "${{ github.action_path }}/script/ensure_openssl.sh"
+
+    - name: Install qertain
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 -m venv "${RUNNER_TEMP}/qertain-venv"
+        "${RUNNER_TEMP}/qertain-venv/bin/pip" install --disable-pip-version-check "${{ github.action_path }}"
+
+    - name: Load baseline artifact
+      if: inputs.baseline-artifact != ''
+      shell: bash
+      env:
+        BASELINE: ${{ inputs.baseline }}
+        ARTIFACT: ${{ inputs.baseline-artifact }}
+      run: |
+        set -euo pipefail
+        if [[ -f "$BASELINE" ]]; then
+          echo "Using baseline file $BASELINE"
+          exit 0
+        fi
+        "${RUNNER_TEMP}/qertain-venv/bin/python" -m qertain.ci fetch-artifact --name "$ARTIFACT" --dest "$BASELINE" || true
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        INPUT_DOMAINS: ${{ inputs.domains }}
+        INPUT_HOSTS: ${{ inputs.hosts }}
+        INPUT_PREFIXES: ${{ inputs.prefixes }}
+        INPUT_NO_EXPAND: ${{ inputs.no-expand }}
+        INPUT_NO_CT: ${{ inputs.no-ct }}
+        INPUT_MAX_HOSTS: ${{ inputs.max-hosts }}
+        INPUT_PORT: ${{ inputs.port }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_WORKERS: ${{ inputs.workers }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+      run: |
+        set -euo pipefail
+        out="${GITHUB_WORKSPACE:-.}"
+        json="$out/qertain-results.json"
+        evidence="$out/qertain-evidence.json"
+        sarif="$out/qertain.sarif"
+        endpoints="$out/qertain-endpoints.txt"
+        badge="$out/qertain-badge.json"
+        svg="$out/qertain-badge.svg"
+        comment="$out/qertain-pr-comment.md"
+        case "$INPUT_FAIL_ON" in
+          warn) fail=none ;;
+          classical|error|regression|any) fail="$INPUT_FAIL_ON" ;;
+          *) echo "qertain: fail-on must be warn, classical, error, regression, or any" >&2; exit 1 ;;
+        esac
+        args=(scan)
+        # shellcheck disable=SC2206
+        domains=(${INPUT_DOMAINS//,/ })
+        args+=("${domains[@]}")
+        if [[ -n "$INPUT_HOSTS" ]]; then args+=(--hosts "$INPUT_HOSTS"); fi
+        if [[ -n "$INPUT_PREFIXES" ]]; then args+=(--prefixes "$INPUT_PREFIXES"); fi
+        if [[ "$INPUT_NO_EXPAND" == "true" ]]; then args+=(--no-expand); fi
+        if [[ "$INPUT_NO_CT" == "true" ]]; then args+=(--no-ct); fi
+        args+=(--max-hosts "$INPUT_MAX_HOSTS" --port "$INPUT_PORT" --timeout "$INPUT_TIMEOUT" --workers "$INPUT_WORKERS")
+        args+=(--format table --json "$json" --evidence "$evidence" --sarif "$sarif" --endpoints "$endpoints")
+        args+=(--badge "$badge" --badge-svg "$svg" --comment-file "$comment" --annotations --color never)
+        args+=(--fail-on "$fail")
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then args+=(--github-summary "$GITHUB_STEP_SUMMARY"); fi
+        if [[ -f "$INPUT_BASELINE" ]]; then args+=(--baseline "$INPUT_BASELINE"); fi
+        set +e
+        "${RUNNER_TEMP}/qertain-venv/bin/qertain" "${args[@]}"
+        code=$?
+        set -e
+        "${RUNNER_TEMP}/qertain-venv/bin/python" -m qertain.ci outputs --report "$json" --code "$code"
+
+    - name: Comment on the pull request
+      if: always() && inputs.pr-comment == 'true'
+      shell: bash
+      run: |
+        "${RUNNER_TEMP}/qertain-venv/bin/python" -m qertain.ci comment --file "${GITHUB_WORKSPACE:-.}/qertain-pr-comment.md"
+
+    - name: Upload SARIF
+      if: always() && inputs.sarif-upload == 'true'
+      shell: bash
+      run: |
+        file="${GITHUB_WORKSPACE:-.}/qertain.sarif"
+        if [[ -f "$file" ]]; then
+          "${RUNNER_TEMP}/qertain-venv/bin/python" -m qertain.ci upload-sarif --file "$file"
+        fi
+
+    - name: Apply fail-on
+      if: always()
+      shell: bash
+      run: exit "${{ steps.scan.outputs.exit-code }}"
