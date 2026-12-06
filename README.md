@@ -4,6 +4,10 @@ Qertain scans the public TLS names a customer actually uses and writes evidence 
 
 [Get your Qertain PQC Passport](https://qertain.com)
 
+## Hosted scanner
+
+[`service/`](service/) is the hosted free scanner behind [qertain.com](https://qertain.com). What it returns is readiness evidence, not a certification.
+
 ## How it works
 
 A bank's questionnaire is rarely about the marketing homepage. The homepage often sits behind a CDN that already speaks a hybrid post-quantum handshake. The login page, the API, and the SSO host are separate machines, and those are the ones that still use classical key exchange.
