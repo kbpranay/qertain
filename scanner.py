@@ -18,6 +18,19 @@ HOST_TIMEOUT = 4.0        # per handshake attempt (connect + handshake)
 SCAN_DEADLINE = 18.0      # whole scan, DNS included (API promises < ~20 s)
 DNS_TIMEOUT = 3.0
 METHOD = "Verified (external scan)"
+
+# ---- opt-in product-host discovery (discover=1). The default scan above is untouched.
+DISCOVER_MAX_HOSTS = 25          # homepage + product hosts, hard cap
+DISCOVER_SCAN_BUDGET = 26.0      # handshake phase budget (after the CT wait + DNS); whole scan <= ~50 s
+DISCOVER_CT_WAIT = 20.0          # how long we wait for crt.sh before degrading to prefixes only
+CT_FETCH_TIMEOUT = 60.0          # the background crt.sh fetch itself (result is cached for the next scan)
+CT_CACHE_TTL = 6 * 3600
+CT_MAX_BYTES = 20 * 1024 * 1024
+DISCOVER_CONCURRENCY = 3         # handshakes in flight at once
+DISCOVER_GAP = 0.25              # seconds between starting handshakes
+DISCOVER_FIRST = ["www", "app", "api", "login", "auth", "sso"]
+CT_KEYS = re.compile(r"^(app|api|login|auth|sso|portal|my|secure|console|dashboard|gateway|id|account|accounts|platform|online|ebanking|connect|cloud)[0-9-]*$")
+CT_SKIP = re.compile(r"(sandbox|sanbox|staging|stage|stg|dev|test|tst|qa|uat|demo|preprod|internal|health)")
 RESOLVER_MODE = os.environ.get("RESOLVER", "system")   # "doh" is for local tests on a box with synthetic DNS only
 
 # Product-facing subdomains, in priority order (union of prefixes.py and surface.py KEYS).
@@ -256,7 +269,7 @@ def _fail_code(out):
     return "tls_handshake_failed"
 
 
-async def scan_host(host, res: Resolved):
+async def scan_host(host, res: Resolved, retry_timeout=False, classical_fallback=True):
     base = {"host": host, "status": "unreachable", "negotiated_group": None, "tls_version": None,
             "cert_key_algorithm": None, "cert_key_size": None, "cert_issuer": None, "cert_signature_algorithm": None,
             "cert_not_after": None, "cert_trusted": None, "cdn": None, "error": None, "note": None}
@@ -265,8 +278,10 @@ async def scan_host(host, res: Resolved):
     last = "connection_failed"
     for ip in ips:
         out = await _s_client(ip, host)
+        if retry_timeout and out == "TIMEOUT":
+            out = await _s_client(ip, host)          # discovery mode: one retry on timeout
         p = _parse(out)
-        if not p["ok"] and "CONNECTED(" in out:
+        if classical_fallback and not p["ok"] and "CONNECTED(" in out:
             # TCP worked but the handshake failed: some old middleboxes choke on the large ML-KEM ClientHello. Retry classical-only.
             out2 = await _s_client(ip, host, groups="X25519:secp256r1:secp384r1")
             p2 = _parse(out2)
@@ -288,7 +303,9 @@ async def scan_host(host, res: Resolved):
     return base
 
 # ---------------------------------------------------------------- orchestration
-async def run_scan(domain, entered):
+async def run_scan(domain, entered, discover=False):
+    if discover:
+        return await run_discovery(domain, entered)
     t0 = time.monotonic()
     cands = []
     for h in ([entered] if entered != domain else []) + [domain] + [f"{p}.{domain}" for p in PREFIXES]:
@@ -355,3 +372,202 @@ def openssl_info():
         return v, "X25519MLKEM768" in k
     except Exception:
         return "unavailable", False
+
+
+# ---------------------------------------------------------------- opt-in product-host discovery
+_ct_cache = {}     # domain -> (ts, [names])
+_ct_tasks = {}     # domain -> asyncio.Task (background crt.sh fetch; keeps running after we stop waiting)
+_ct_pool = ThreadPoolExecutor(max_workers=4)
+
+
+def _ct_fetch_sync(domain):
+    """crt.sh Certificate Transparency lookup (public, no account). Returns a de-duplicated list of candidate names."""
+    url = f"https://crt.sh/?q=%25.{domain}&output=json&exclude=expired"
+    req = urllib.request.Request(url, headers={"User-Agent": "qertain-scanner/1 (+https://qertain.com)"})
+    raw = b""
+    for attempt in range(3):                     # crt.sh is flaky (frequent 502s): retry fast failures
+        try:
+            with urllib.request.urlopen(req, timeout=CT_FETCH_TIMEOUT) as r:
+                raw = r.read(CT_MAX_BYTES + 1)
+            break
+        except Exception:
+            if attempt == 2:
+                raise
+            time.sleep(3)
+    if len(raw) > CT_MAX_BYTES:
+        raise ValueError("ct_response_too_large")
+    names = set()
+    for row in json.loads(raw):
+        for n in str(row.get("name_value", "")).lower().split("\n"):
+            n = n.strip().rstrip(".")
+            if n and "*" not in n and n.endswith("." + domain):
+                names.add(n)
+    return sorted(names)
+
+
+async def _ct_job(domain):
+    try:
+        names = await asyncio.get_running_loop().run_in_executor(_ct_pool, _ct_fetch_sync, domain)
+        if len(_ct_cache) >= 500:
+            for k in sorted(_ct_cache, key=lambda k: _ct_cache[k][0])[:100]:
+                _ct_cache.pop(k, None)
+        _ct_cache[domain] = (time.monotonic(), names)
+        return names
+    finally:
+        _ct_tasks.pop(domain, None)
+
+
+async def ct_lookup(domain):
+    """-> (names, status) with status in ok | cached | timeout | error. Never raises, never blocks longer than DISCOVER_CT_WAIT."""
+    hit = _ct_cache.get(domain)
+    if hit and time.monotonic() - hit[0] < CT_CACHE_TTL:
+        return hit[1], "cached"
+    task = _ct_tasks.get(domain)
+    if task is None:
+        task = _ct_tasks[domain] = asyncio.ensure_future(_ct_job(domain))
+    done, _ = await asyncio.wait({task}, timeout=DISCOVER_CT_WAIT)
+    if task in done:
+        if task.exception() is not None:
+            return [], "error"
+        return task.result(), "ok"
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())   # silence "never retrieved" if it fails later
+    return [], "timeout"
+
+
+def ct_product_hosts(domain, names):
+    """Keep product-surface names only (app/api/login/... prefixes), drop non-production-looking and admin hosts."""
+    out = []
+    for n in names:
+        label = n[: -(len(domain) + 1)]
+        first = label.split(".")[0]
+        if "admin" in n or CT_SKIP.search(n) or not all(_LABEL.match(x) for x in n.split(".")):
+            continue
+        if CT_KEYS.match(first) and label.count(".") <= 1:
+            out.append(n)
+    def prio(n):
+        first = n.split(".")[0]
+        base = re.sub(r"[0-9-]+$", "", first)
+        order = DISCOVER_FIRST + [p for p in PREFIXES if p not in DISCOVER_FIRST]
+        return (order.index(base) if base in order else len(order), n.count("."), n)
+    return sorted(set(out), key=prio)
+
+
+def discovery_summary(domain, hosts):
+    home = next((h for h in hosts if h["host"] == domain), None) or next((h for h in hosts if h["host"] == "www." + domain), None)
+    home_hosts = {domain, "www." + domain}
+    prod = [h for h in hosts if h["host"] not in home_hosts]
+    reach = [h for h in prod if h["status"] != "unreachable"]
+    classical = [h for h in reach if h["status"] == "classical_only"]
+    hs = home["status"] if home else None
+    m, n = len(reach), len(classical)
+    if hs is None or hs == "unreachable":
+        line = (f"{n} of {m} product hosts are classical-only." if m else "No product hosts could be reached.")
+    elif m == 0:
+        line = "Homepage is PQ-ready. No separate product hosts were found." if hs == "pq_hybrid" else "Homepage is classical-only. No separate product hosts were found."
+    elif hs == "pq_hybrid":
+        line = (f"Homepage is PQ-ready, but {n} of {m} product hosts are classical-only." if n
+                else f"Homepage is PQ-ready, and all {m} product hosts negotiated a hybrid post-quantum group.")
+    else:
+        line = f"Homepage is classical-only, and {n} of {m} product hosts are classical-only."
+    return {"homepage_host": home["host"] if home else None, "homepage_status": hs, "product_hosts": m,
+            "product_pq_hybrid": m - n, "product_classical_only": n,
+            "product_unreachable": len(prod) - m, "gap": bool(hs == "pq_hybrid" and n), "line": line}
+
+
+async def run_discovery(domain, entered):
+    t0 = time.monotonic()
+    ct_names, ct_status = await ct_lookup(domain)
+    ct_hosts = ct_product_hosts(domain, ct_names)
+    cands = []
+    first = ([entered] if entered != domain else []) + [domain] + [f"{p}.{domain}" for p in DISCOVER_FIRST]
+    rest = [f"{p}.{domain}" for p in PREFIXES if p != "admin"]
+    for h in first + rest + ct_hosts[:60]:
+        if "admin" in h and h not in (domain, entered):
+            continue
+        if h not in cands:
+            cands.append(h)
+    probe = "qs-" + "".join(random.choices(string.ascii_lowercase + string.digits, k=12)) + "." + domain
+    results = await asyncio.gather(*[resolve(h) for h in cands + [probe]])
+    wild = results[-1]
+    wild_set = set(wild.ips) if wild.ips else None
+    live, dropped_nonpublic = [], 0
+    for h, r in zip(cands, results):
+        if not r.ips:
+            continue
+        if not all(is_public_ip(i) for i in r.ips):
+            dropped_nonpublic += 1
+            continue
+        if wild_set and h not in (domain, entered) and set(r.ips) == wild_set:
+            continue
+        live.append((h, r))
+    if not live:
+        if dropped_nonpublic:
+            raise ScanError("no_public_hosts", "That domain only resolves to non-public addresses, so there's nothing we can scan from the internet.", 422)
+        raise ScanError("domain_not_found", "We couldn't find that domain in DNS.", 422)
+    truncated = len(live) > DISCOVER_MAX_HOSTS
+    live = live[:DISCOVER_MAX_HOSTS]
+
+    deadline = time.monotonic() + DISCOVER_SCAN_BUDGET
+    sem = asyncio.Semaphore(DISCOVER_CONCURRENCY)
+    results_by_host = {}
+
+    async def one(h, r):
+        async with sem:
+            results_by_host[h] = await scan_host(h, r, retry_timeout=True, classical_fallback=False)
+
+    tasks = []
+    for i, (h, r) in enumerate(live):
+        if time.monotonic() > deadline:
+            break
+        tasks.append(asyncio.ensure_future(one(h, r)))
+        await asyncio.sleep(DISCOVER_GAP)                 # rate limit: staggered starts, at most 3 in flight
+    remaining = max(1.0, deadline - time.monotonic())
+    done, pending = await asyncio.wait(tasks, timeout=remaining) if tasks else (set(), set())
+    for t in pending:
+        t.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    hosts, timed_out = [], 0
+    for h, _ in live:
+        if h in results_by_host:
+            hosts.append(results_by_host[h])
+        else:
+            timed_out += 1
+            hosts.append({"host": h, "status": "unreachable", "negotiated_group": None, "tls_version": None,
+                          "cert_key_algorithm": None, "cert_key_size": None, "cert_issuer": None,
+                          "cert_signature_algorithm": None, "cert_not_after": None, "cert_trusted": None,
+                          "cdn": None, "error": "skipped_time_budget", "note": None})
+    home_hosts = {domain, "www." + domain}
+    for h in hosts:
+        h["role"] = "homepage" if h["host"] in home_hosts else "product"
+    c = {"pq_hybrid": 0, "classical_only": 0, "unreachable": 0}
+    for h in hosts:
+        c[h["status"]] += 1
+    d = discovery_summary(domain, hosts)
+    notes = []
+    if ct_status == "timeout":
+        notes.append("The Certificate Transparency lookup was slow, so this list covers common product hostnames only. Run the scan again in a minute for the full list.")
+    elif ct_status == "error":
+        notes.append("The Certificate Transparency lookup failed, so this list covers common product hostnames only.")
+    if timed_out:
+        notes.append(f"{timed_out} host(s) were not scanned because the scan ran out of time.")
+    if truncated:
+        notes.append(f"Capped at {DISCOVER_MAX_HOSTS} hosts.")
+    return {
+        "domain": domain,
+        "scanned_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "method": METHOD,
+        "discover": True,
+        "host_count": len(hosts),
+        "summary": {"hosts_scanned": len(hosts), **c,
+                    "cdn_detected": sum(1 for h in hosts if h["cdn"]),
+                    "truncated": truncated, "wildcard_dns": bool(wild_set),
+                    "skipped_non_public": dropped_nonpublic},
+        "discovery": {**{k: v for k, v in d.items() if k != "line"}, "summary_line": d["line"], "ct_status": ct_status, "ct_names_found": len(ct_names),
+                      "product_candidates_from_ct": len(ct_hosts), "max_hosts": DISCOVER_MAX_HOSTS,
+                      "degraded": ct_status in ("timeout", "error") or bool(timed_out), "notes": notes},
+        "hosts": hosts,
+        "duration_ms": int((time.monotonic() - t0) * 1000),
+        "disclaimer": "Readiness evidence from passive TLS handshakes on port 443 only (one handshake per host, no HTTP requests). Not a certification or compliance assessment. "
+                      "A CDN in front of a host can hide the origin's own configuration.",
+    }
