@@ -245,6 +245,48 @@ def _parse_cert(out):
             "cert_not_after": cert.not_valid_after_utc.strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
+CHAIN_NOTE = ("Based on the certificates the server actually sent. Servers usually omit the root, so a P-256 CA that is not "
+              "sent, or a root in the client's trust store, is not visible here.")
+
+
+def _key_info(pk):
+    """-> (algorithm label, key size, curve name or None) for a public key."""
+    if isinstance(pk, rsa.RSAPublicKey):
+        return "RSA", pk.key_size, None
+    if isinstance(pk, ec.EllipticCurvePublicKey):
+        return ("ECDSA " + {"secp256r1": "P-256", "secp384r1": "P-384", "secp521r1": "P-521"}.get(pk.curve.name, pk.curve.name),
+                pk.curve.key_size, pk.curve.name)
+    if isinstance(pk, ed25519.Ed25519PublicKey):
+        return "Ed25519", 256, None
+    if isinstance(pk, ed448.Ed448PublicKey):
+        return "Ed448", 456, None
+    if isinstance(pk, dsa.DSAPublicKey):
+        return "DSA", pk.key_size, None
+    return "unknown", None, None
+
+
+def _parse_chain(out):
+    """CA certificates as served by the server (every certificate after the leaf in `s_client -showcerts`).
+    Parsed from the same handshake output: no extra connection. -> dict of additive chain fields."""
+    pems = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", out, re.S)
+    served, root_sent = [], False
+    for pem in pems[1:]:
+        try:
+            c = x509.load_pem_x509_certificate(pem.encode())
+            algo, size, curve = _key_info(c.public_key())
+            root_sent = root_sent or c.subject == c.issuer
+            served.append({"subject": c.subject.rfc4514_string(), "issuer": c.issuer.rfc4514_string(),
+                           "key_algorithm": algo, "key_size": size, "curve": curve,
+                           "self_signed": c.subject == c.issuer})
+        except Exception:
+            served.append({"subject": None, "issuer": None, "key_algorithm": "unparseable", "key_size": None,
+                           "curve": None, "self_signed": None})
+    return {"served_ca_certs": served,
+            "chain_has_p256_ca": any(x["key_algorithm"] == "ECDSA P-256" for x in served),
+            "chain_root_sent": root_sent,
+            "chain_note": CHAIN_NOTE}
+
+
 def _parse(out):
     ok = "BEGIN CERTIFICATE" in out and "Cipher is (NONE)" not in out
     group = _field(r"Negotiated TLS1\.3 group: (\S+)", out)
@@ -272,7 +314,8 @@ def _fail_code(out):
 async def scan_host(host, res: Resolved, retry_timeout=False, classical_fallback=True):
     base = {"host": host, "status": "unreachable", "negotiated_group": None, "tls_version": None,
             "cert_key_algorithm": None, "cert_key_size": None, "cert_issuer": None, "cert_signature_algorithm": None,
-            "cert_not_after": None, "cert_trusted": None, "cdn": None, "error": None, "note": None}
+            "cert_not_after": None, "cert_trusted": None, "cdn": None, "error": None, "note": None,
+            "served_ca_certs": None, "chain_has_p256_ca": None, "chain_root_sent": None, "chain_note": None}
     ips = [i for i in res.ips if ":" not in i][:1] + [i for i in res.ips if ":" in i][:1]   # one v4, one v6 at most
     ips = sorted(ips, key=lambda x: ":" in x)
     last = "connection_failed"
@@ -293,6 +336,7 @@ async def scan_host(host, res: Resolved, retry_timeout=False, classical_fallback
             continue
         cert = _parse_cert(out)
         base.update(cert)
+        base.update(_parse_chain(out))
         pq = "mlkem" in p["group"].lower()
         base.update({"status": "pq_hybrid" if pq else "classical_only", "negotiated_group": p["group"] or None,
                      "tls_version": p["tls"] or None, "cert_trusted": p["trusted"], "error": None,
@@ -343,7 +387,8 @@ async def run_scan(domain, entered, discover=False):
             hosts.append({"host": h, "status": "unreachable", "negotiated_group": None, "tls_version": None,
                           "cert_key_algorithm": None, "cert_key_size": None, "cert_issuer": None,
                           "cert_signature_algorithm": None, "cert_not_after": None, "cert_trusted": None,
-                          "cdn": None, "error": "timeout", "note": None})
+                          "cdn": None, "error": "timeout", "note": None,
+                          "served_ca_certs": None, "chain_has_p256_ca": None, "chain_root_sent": None, "chain_note": None})
     if pending:
         await asyncio.gather(*pending, return_exceptions=True)
     c = {"pq_hybrid": 0, "classical_only": 0, "unreachable": 0}
@@ -536,7 +581,8 @@ async def run_discovery(domain, entered):
             hosts.append({"host": h, "status": "unreachable", "negotiated_group": None, "tls_version": None,
                           "cert_key_algorithm": None, "cert_key_size": None, "cert_issuer": None,
                           "cert_signature_algorithm": None, "cert_not_after": None, "cert_trusted": None,
-                          "cdn": None, "error": "skipped_time_budget", "note": None})
+                          "cdn": None, "error": "skipped_time_budget", "note": None,
+                          "served_ca_certs": None, "chain_has_p256_ca": None, "chain_root_sent": None, "chain_note": None})
     home_hosts = {domain, "www." + domain}
     for h in hosts:
         h["role"] = "homepage" if h["host"] in home_hosts else "product"
