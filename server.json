@@ -13,7 +13,6 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "registryBaseUrl": "https://github.com",
       "identifier": "https://github.com/kbpranay/qertain/releases/download/v0.2.0/qertain-0.2.0.mcpb",
       "version": "0.2.0",
       "fileSha256": "82a6572d141fb5e5d4d76f4d29dd580174ded404d42ce2890af79c60590f9916",
