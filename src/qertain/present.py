@@ -12,6 +12,7 @@ from qertain.classify import STATUS_LABEL, parse_not_after
 from qertain.evidence import NOTICE, counts, dumps
 
 PASSPORT = "https://qertain.com"
+CLI_READINESS_URL = "https://qertain.com/?utm_source=github&utm_medium=cli&utm_campaign=exp-006"
 COMMENT_MARKER = "<!-- qertain:summary -->"
 
 _COLORS = {
@@ -104,7 +105,7 @@ def render_table(report: dict, *, color: bool = False) -> str:
     if regressions:
         out.append(f"{len(regressions)} regression(s): a host that was PQ-ready no longer is.")
     out.append("Readiness evidence, not a certification.")
-    out.append(f"Get your Qertain PQC Passport: {PASSPORT}")
+    out.append(f"More on post-quantum readiness: {CLI_READINESS_URL}")
     return "\n".join(out) + "\n"
 
 

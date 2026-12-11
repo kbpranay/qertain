@@ -63,6 +63,10 @@ def test_table_leads_with_the_headline_and_passport_link():
     assert "ecdsa-with-SHA256" in text
     assert "2026-12-06T00:00:00+00:00" in text
     assert "https://qertain.com" in text
+    assert (
+        "More on post-quantum readiness: "
+        "https://qertain.com/?utm_source=github&utm_medium=cli&utm_campaign=exp-006"
+    ) in text
     assert "not a certification" in text
 
 
